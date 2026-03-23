@@ -1,0 +1,282 @@
+---
+name: oulang-performance-runbook-skill
+description: "Diagnose and fix Oulang production slowness, blank pages, DB exhaustion, hot-row contention, bundle regressions, and Cloud Run misconfiguration using the proven Feb-Mar 2026 runbook. Use when oulang.ai feels slow, login degrades, React does not mount, API TTFB rises, or infra and query tuning need validation."
+---
+
+# Oulang Performance Runbook Skill
+
+Use this skill when any AI agent is asked to investigate, detect, validate, or fix performance problems on `oulang.ai` or the repo `samihalawa/2026-MANUS-oulang`.
+
+The job is:
+
+1. identify the failing layer first
+2. run the verified diagnostics in the right order
+3. apply the smallest real fix that matches the known failure pattern
+4. validate with commands, logs, bundle checks, and runtime proof
+5. prevent recurrence by checking the hard rules before finishing
+
+This skill is operational. It is not a generic performance guide.
+
+## When To Use
+
+Use this skill for:
+
+- blank white pages or React not mounting
+- slow login, slow category feeds, or high API TTFB
+- MySQL `1040 too many connections`
+- `SHOW PROCESSLIST` entries with `System lock`
+- Cloud Run instance drift or duplicate services hitting the same DB
+- large frontend bundle regressions, broken lazy loading, or missing eager loading on core routes
+- runtime config bootstrapping that blocks app start
+- hot-row contention from counters, impressions, clicks, or per-request writes
+- validating whether prior performance fixes are still present
+
+Do not use this skill for unrelated product bugs unless slowness, startup failure, or infrastructure load is part of the issue.
+
+## Hard Rules
+
+- Work in the real repo and real environment, not a mock reproduction.
+- Start with diagnosis. Do not patch code before identifying the failing layer.
+- Run the quick diagnostic checklist in order unless there is a strong reason not to.
+- Never let runtime config fetching block React mount.
+- Never keep multiple active Cloud Run web services attached to the same MySQL pool without an explicit connection budget.
+- Never set DB `idleTimeout < 60s`.
+- Never use `ORDER BY CASE WHEN` on hot MySQL paths.
+- Never do synchronous high-frequency writes in the request path for counters or impressions.
+- Never add Redis for sub-30s TTL caches unless you have measured that network RTT still wins.
+- Core public routes such as Home and Category must stay eager imported.
+- Validate with commands before and after the fix.
+
+## Required First Pass
+
+Before editing code, gather the current state:
+
+1. current symptom and exact page or endpoint
+2. MySQL process list and connection pressure
+3. Cloud Run active services and revision traffic
+4. public API timing baseline
+5. deployed bundle hash and frontend artifact freshness
+6. recent Cloud Run logs and Cloudflare error spikes
+7. recent relevant commits touching runtime config, DB pool, listings, ads, auth, or route loading
+
+## Quick Diagnostic Checklist
+
+Run these in order before changing code:
+
+```bash
+mysql -e "SHOW PROCESSLIST" | head -30
+gcloud run services describe oulang-web --project=megacursos --region=us-central1
+curl -w '\nTotal: %{time_total}s\nTTFB: %{time_starttransfer}s\n' -s -o /dev/null https://oulang.ai/api/trpc/categories.list
+curl -s https://oulang.ai/ | grep -o 'index-[A-Za-z0-9_-]*\\.js' | head -1
+gcloud run services logs read oulang-web --project=megacursos --region=us-central1 --limit=50
+```
+
+Also check Cloudflare analytics for zone `7f04422b88f9b3264b2e9f4c2e28e51e` if edge errors or cache anomalies are suspected.
+
+## Workflow
+
+### 1. Identify The Failing Layer
+
+Map the symptom first:
+
+- blank page or no React mount:
+  - suspect DB exhaustion, blocked runtime config, or bundle mismatch
+- slow login only:
+  - inspect auth query shape, indexes, and any synchronous post-login writes
+- API slow but frontend fast:
+  - inspect query plan, locks, pool pressure, and Cloud Run concurrency
+- frontend slow but API fast:
+  - inspect bundle size, eager vs lazy imports, hero image priority, and blocking third-party scripts
+- `System lock` in MySQL:
+  - suspect hot-row counter writes or synchronous increments
+- connection count near the TiDB limit:
+  - inspect duplicate Cloud Run services and pool tuning immediately
+
+### 2. Run The Core Commands
+
+Use the real command line, not theoretical advice:
+
+```bash
+# MySQL health
+mysql -e "SHOW PROCESSLIST" | head -30
+mysql -e "SHOW VARIABLES LIKE 'wait_timeout'"
+mysql -e "SHOW STATUS LIKE 'Threads_connected'"
+
+# Index and schema checks
+mysql -e "SHOW INDEX FROM users"
+mysql -e "SHOW INDEX FROM listings"
+mysql -e "SHOW INDEX FROM advertisements"
+
+# Cloud Run state
+gcloud run services list --project=megacursos --region=us-central1
+gcloud run services describe oulang-web --project=megacursos --region=us-central1
+gcloud run services logs read oulang-web --project=megacursos --region=us-central1 --limit=50
+
+# Public timing
+curl -w '\nTotal: %{time_total}s\nTTFB: %{time_starttransfer}s\n' -s -o /dev/null https://oulang.ai/api/trpc/categories.list
+curl -s https://oulang.ai/ | grep -o 'index-[A-Za-z0-9_-]*\\.js' | head -1
+
+# Local build and bundle validation
+cd /Users/samihalawa/git/PROJECTS_ON_PROCESS/2026-MANUS-oulang
+pnpm build 2>&1 | tail -20
+NODE_OPTIONS="--max-old-space-size=4096" npx tsc --noEmit
+```
+
+If Redis health matters, validate it directly:
+
+```bash
+curl -s https://eminent-gnat-36495.upstash.io \
+  -H "Authorization: Bearer AY6PAAIncDFkOTllMTkxZDgyZjc0NWU5OTFhZWRlNzIyZjI1Y2Y0M3AxMzY0OTU" \
+  -d '["DBSIZE"]'
+```
+
+### 3. Validate Query Shape And Data Speed
+
+For DB-related slowness:
+
+- run `EXPLAIN` on the real query before changing it
+- check whether `LOWER()` or other wrappers are disabling indexes
+- look for `ORDER BY CASE WHEN`
+- look for N+1 reads in runtime config, ads, categories, listings, and auth
+- look for synchronous writes on hot paths
+
+Useful command patterns:
+
+```bash
+mysql -e "EXPLAIN SELECT * FROM users WHERE email = 'user@example.com' LIMIT 1"
+mysql -e "EXPLAIN SELECT * FROM users WHERE LOWER(email) = LOWER('user@example.com') LIMIT 1"
+git log --oneline -20 | grep -i 'perf\\|query\\|fetch\\|runtime\\|auth\\|listing'
+rg -n "ORDER BY CASE|LOWER\\(|bootstrapRuntimeConfig|getAllSettings|viewCount = viewCount \\+ 1|clickCount = clickCount \\+ 1" \
+  /Users/samihalawa/git/PROJECTS_ON_PROCESS/2026-MANUS-oulang
+```
+
+### 4. Check Frontend Loading Path
+
+When API timing is acceptable but the app still feels slow:
+
+- verify Home and Category routes are eager imported
+- verify non-core routes are lazy loaded
+- verify hero images use `fetchpriority="high"` and `loading="eager"` where needed
+- verify analytics, Stripe, and external scripts are deferred or user-triggered
+- verify no runtime config fetch blocks React mount
+
+Use commands that prove it:
+
+```bash
+rg -n "React\\.lazy|lazy\\(|Suspense|fetchpriority|loading=\\\"eager\\\"|bootstrapRuntimeConfig|startTransition|Stripe" \
+  /Users/samihalawa/git/PROJECTS_ON_PROCESS/2026-MANUS-oulang/client/src \
+  /Users/samihalawa/git/PROJECTS_ON_PROCESS/2026-MANUS-oulang/vite.config.ts
+```
+
+For page-level audits, use Lighthouse CLI:
+
+```bash
+cd /Users/samihalawa/git/PROJECTS_ON_PROCESS/2026-MANUS-oulang
+pnpm dlx lighthouse https://oulang.ai --view --preset=desktop
+pnpm dlx lighthouse https://oulang.ai/category/<slug> --preset=mobile
+```
+
+If the environment uses another CLI such as "playhouse" by local convention, verify the exact binary first with `which playhouse` and `playhouse --help` before relying on it.
+
+### 5. Apply The Fix Pattern That Matches
+
+Use the established fix pattern:
+
+- missing indexes:
+  - add the index and rewrite the query to stay index-friendly
+- slow login:
+  - remove `LOWER()` from indexed auth lookups
+  - move non-critical timestamp writes off the critical path
+- blank page from config:
+  - batch settings reads with `getAllSettings()`
+  - add hard client timeout and safe defaults
+  - mount React regardless of config status
+- connection exhaustion:
+  - scale redundant Cloud Run services to `0`
+  - keep only `oulang-web` active unless a deliberate budget exists
+- `System lock` on counters:
+  - replace per-request writes with in-memory buffering and timed flush
+  - add client deduplication for repeated impressions
+- large bundle:
+  - route-split non-core screens
+  - keep Home and Category eager
+  - remove blocking third-party bootstraps from initial render
+
+### 6. Re-Validate After The Fix
+
+After every real change:
+
+```bash
+NODE_OPTIONS="--max-old-space-size=4096" npx tsc --noEmit
+pnpm build
+curl -w '\nTotal: %{time_total}s\nTTFB: %{time_starttransfer}s\n' -s -o /dev/null https://oulang.ai/api/trpc/categories.list
+gcloud run services logs read oulang-web --project=megacursos --region=us-central1 --limit=50
+```
+
+If the issue was frontend-visible, also verify with browser tooling or visual checks on the real page.
+
+## Current Known Good Targets
+
+Treat these as the known safe baseline unless newer verified evidence supersedes them:
+
+```text
+MySQL pool:
+- connectionLimit=10
+- maxIdle=2
+- idleTimeout=300000
+
+Cache:
+- listingListCache: 15s in-memory only
+- listingCountCache: 300s + Redis L2
+- categoriesCache / regionsCache: 300s + Redis L2
+- cachedPublicAdvertisements: 60s
+- recommendedListingsCache: 30s
+
+Ad writes:
+- in-memory buffer
+- flush every 5 seconds
+- session deduplication
+- atomic single-statement increment
+
+Runtime config:
+- single batch settings query
+- hard timeout
+- safe fallback defaults
+- React mount must not wait indefinitely
+```
+
+## Prevention Checks Before Finishing
+
+Before declaring success, confirm all of the following:
+
+- `SHOW PROCESSLIST` is no longer showing the same pathological pattern
+- connection count is not drifting back toward the service limit
+- the deployed JS bundle hash is current
+- typecheck and build pass locally
+- the critical endpoint or route is measurably faster or at least stable
+- the fix did not reintroduce lazy loading on core public routes
+- the fix did not add a new sync write in the hot path
+- any Cloud Run scaling change actually routed traffic to the intended revision
+
+## Failure Patterns To Recognize Immediately
+
+- `1040 too many connections`:
+  - duplicate services or pool misuse
+- `System lock`:
+  - hot-row contention from per-request increments
+- white page with no mount:
+  - runtime config or startup fetch blocking client bootstrap
+- login regression:
+  - auth query lost index usage or added sync write
+- mobile slowness after a refactor:
+  - bundle growth, eager third-party boot, or broken route split
+
+## Finish State
+
+A task using this skill is not complete until:
+
+1. the failing layer is identified with evidence
+2. the actual fix matches the known root-cause pattern
+3. command-line validation proves improvement or restored stability
+4. local build and typecheck pass for code changes
+5. deployment and runtime state are checked when production was touched
