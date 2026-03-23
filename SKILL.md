@@ -1,11 +1,11 @@
 ---
-name: oulang-performance-runbook-skill
-description: "Diagnose and fix Oulang production slowness, blank pages, DB exhaustion, hot-row contention, bundle regressions, and Cloud Run misconfiguration using the proven Feb-Mar 2026 runbook. Use when oulang.ai feels slow, login degrades, React does not mount, API TTFB rises, or infra and query tuning need validation."
+name: fix-slowness-make-faster-skill
+description: "Detect, diagnose, validate, and fix production slowness, blank pages, DB exhaustion, hot-row contention, bundle regressions, and Cloud Run misconfiguration using the proven Oulang Feb-Mar 2026 runbook. Use when a site feels slow, login degrades, React does not mount, API TTFB rises, or infra and query tuning need validation."
 ---
 
-# Oulang Performance Runbook Skill
+# Fix Slowness Make Faster Skill
 
-Use this skill when any AI agent is asked to investigate, detect, validate, or fix performance problems on `oulang.ai` or the repo `samihalawa/2026-MANUS-oulang`.
+Use this skill when any AI agent is asked to investigate, detect, validate, or fix performance problems on `oulang.ai` or any similarly structured production app, with `samihalawa/2026-MANUS-oulang` as the reference implementation.
 
 The job is:
 

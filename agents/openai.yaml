@@ -1,4 +1,4 @@
 interface:
-  display_name: "Oulang Performance Runbook"
-  short_description: "Diagnose and fix oulang.ai slowness, blank pages, DB exhaustion, and bundle regressions using the proven 2026 production runbook"
-  default_prompt: "Use $oulang-performance-runbook-skill to diagnose the exact failing layer on oulang.ai before making code changes. Run the verified MySQL, Cloud Run, curl, bundle, and Lighthouse CLI checks first; then apply the matching fix pattern for auth/index regressions, runtime-config startup blocking, DB pool exhaustion, hot-row counter contention, or frontend bundle regressions; then re-validate with commands and runtime evidence."
+  display_name: "Fix Slowness Make Faster"
+  short_description: "Detect and fix app slowness, blank pages, DB exhaustion, hot-row contention, and bundle regressions using the proven Oulang production runbook"
+  default_prompt: "Use $fix-slowness-make-faster-skill to diagnose the exact failing layer before making code changes. Run the verified MySQL, Cloud Run, curl, bundle, Redis, EXPLAIN, and Lighthouse CLI checks first; then apply the matching fix pattern for auth/index regressions, runtime-config startup blocking, DB pool exhaustion, hot-row counter contention, or frontend bundle regressions; then re-validate with commands and runtime evidence."
