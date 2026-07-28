@@ -1,6 +1,6 @@
 ---
 name: fix-slowness-make-faster-skill
-description: "Detect, diagnose, validate, and fix production slowness, blank pages, DB exhaustion, hot-row contention, bundle regressions, and Cloud Run misconfiguration using the proven Oulang Feb-Mar 2026 runbook. Use when a site feels slow, login degrades, React does not mount, API TTFB rises, or infra and query tuning need validation."
+description: "Detect, diagnose, validate, and fix production slowness, blank pages, DB exhaustion, hot-row contention, bundle regressions, and Coolify/container misconfiguration using the proven Oulang runbook. Use when a site feels slow, login degrades, React does not mount, API TTFB rises, or infra and query tuning need validation."
 ---
 
 # Fix Slowness Make Faster Skill
@@ -25,7 +25,7 @@ Use this skill for:
 - slow login, slow category feeds, or high API TTFB
 - MySQL `1040 too many connections`
 - `SHOW PROCESSLIST` entries with `System lock`
-- Cloud Run instance drift or duplicate services hitting the same DB
+- Coolify application/container drift or duplicate services hitting the same DB
 - large frontend bundle regressions, broken lazy loading, or missing eager loading on core routes
 - runtime config bootstrapping that blocks app start
 - hot-row contention from counters, impressions, clicks, or per-request writes
@@ -40,7 +40,7 @@ Do not use this skill for unrelated product bugs unless slowness, startup failur
 - Run the quick diagnostic checklist in order unless there is a strong reason not to.
 - During an active incident, never start schema-changing DDL such as `ALTER TABLE` or `CREATE INDEX` on the hot production table unless the incident is explicitly a migration task. A cancelled client request does not guarantee the database stopped running it.
 - Never let runtime config fetching block React mount.
-- Never keep multiple active Cloud Run web services attached to the same MySQL pool without an explicit connection budget.
+- Never keep multiple active Coolify applications/containers attached to the same MySQL pool without an explicit connection budget.
 - Never set DB `idleTimeout < 60s`.
 - Never use `ORDER BY CASE WHEN` on hot MySQL paths.
 - Never do synchronous high-frequency writes in the request path for counters or impressions.
@@ -56,10 +56,10 @@ Before editing code, gather the current state:
 
 1. current symptom and exact page or endpoint
 2. MySQL process list and connection pressure
-3. Cloud Run active services and revision traffic
+3. Coolify application, deployment, container, and routing state
 4. public API timing baseline
 5. deployed bundle hash and frontend artifact freshness
-6. recent Cloud Run logs and Cloudflare error spikes
+6. recent Coolify deployment/container logs and Cloudflare error spikes
 7. recent relevant commits touching runtime config, DB pool, listings, ads, auth, or route loading
 8. visible browser proof after a fixed wait when the symptom is skeletons, blank sections, or partial render
 
@@ -69,10 +69,12 @@ Run these in order before changing code:
 
 ```bash
 mysql -e "SHOW PROCESSLIST" | head -30
-gcloud run services describe oulang-web --project=megacursos --region=us-central1
+curl -sS "$COOLIFY_BASE/api/v1/applications/$OULANG_COOLIFY_APP_UUID" \
+  -H "Authorization: Bearer $COOLIFY_TOKEN" | jq '{uuid,name,status,fqdn,git_repository,git_branch}'
 curl -w '\nTotal: %{time_total}s\nTTFB: %{time_starttransfer}s\n' -s -o /dev/null https://oulang.ai/api/trpc/categories.list
 curl -s https://oulang.ai/ | grep -o 'index-[A-Za-z0-9_-]*\\.js' | head -1
-gcloud run services logs read oulang-web --project=megacursos --region=us-central1 --limit=50
+curl -sS "$COOLIFY_BASE/api/v1/deployments?application_uuid=$OULANG_COOLIFY_APP_UUID" \
+  -H "Authorization: Bearer $COOLIFY_TOKEN" | jq .
 ```
 
 Also check Cloudflare analytics for zone `7f04422b88f9b3264b2e9f4c2e28e51e` if edge errors or cache anomalies are suspected.
@@ -94,15 +96,15 @@ Map the symptom first:
 - slow login only:
   - inspect auth query shape, indexes, and any synchronous post-login writes
 - API slow but frontend fast:
-  - inspect query plan, locks, pool pressure, and Cloud Run concurrency
+  - inspect query plan, locks, pool pressure, and Coolify container concurrency
 - frontend slow but API fast:
   - inspect bundle size, eager vs lazy imports, hero image priority, and blocking third-party scripts
 - homepage partially renders but some sections stay on skeletons:
   - suspect slow child queries, TRPC batch coupling, missing server fallback, or component retry behavior on non-critical home sections
 - `System lock` in MySQL:
   - suspect hot-row counter writes or synchronous increments
-- connection count near the TiDB limit:
-  - inspect duplicate Cloud Run services and pool tuning immediately
+- connection count near the database limit:
+  - inspect duplicate Coolify applications/containers and pool tuning immediately
 
 ### 2. Run The Core Commands
 
@@ -119,10 +121,13 @@ mysql -e "SHOW INDEX FROM users"
 mysql -e "SHOW INDEX FROM listings"
 mysql -e "SHOW INDEX FROM advertisements"
 
-# Cloud Run state
-gcloud run services list --project=megacursos --region=us-central1
-gcloud run services describe oulang-web --project=megacursos --region=us-central1
-gcloud run services logs read oulang-web --project=megacursos --region=us-central1 --limit=50
+# Coolify application and deployment state
+curl -sS "$COOLIFY_BASE/api/v1/applications" \
+  -H "Authorization: Bearer $COOLIFY_TOKEN" | jq .
+curl -sS "$COOLIFY_BASE/api/v1/applications/$OULANG_COOLIFY_APP_UUID" \
+  -H "Authorization: Bearer $COOLIFY_TOKEN" | jq .
+curl -sS "$COOLIFY_BASE/api/v1/deployments?application_uuid=$OULANG_COOLIFY_APP_UUID" \
+  -H "Authorization: Bearer $COOLIFY_TOKEN" | jq .
 
 # Public timing
 curl -w '\nTotal: %{time_total}s\nTTFB: %{time_starttransfer}s\n' -s -o /dev/null https://oulang.ai/api/trpc/categories.list
@@ -138,7 +143,7 @@ If Redis health matters, validate it directly:
 
 ```bash
 curl -s https://eminent-gnat-36495.upstash.io \
-  -H "Authorization: Bearer AY6PAAIncDFkOTllMTkxZDgyZjc0NWU5OTFhZWRlNzIyZjI1Y2Y0M3AxMzY0OTU" \
+  -H "Authorization: Bearer $UPSTASH_REDIS_REST_TOKEN" \
   -d '["DBSIZE"]'
 ```
 
@@ -214,8 +219,10 @@ Use the established fix pattern:
   - disable retries on visibly broken loaders when retrying keeps the UI in skeleton state
   - add a short local skeleton expiry for non-critical sections when the fallback content is acceptable
 - connection exhaustion:
-  - scale redundant Cloud Run services to `0`
-  - keep only `oulang-web` active unless a deliberate budget exists
+  - stop redundant Coolify applications/containers after proving they are not
+    serving an intended domain or worker role
+  - keep only the intended web application active unless a deliberate
+    connection budget exists
 - metadata lock incident:
   - inspect `SHOW PROCESSLIST` for verified long-running DDL or blocked writers before assuming the original slow query is still the primary blocker
   - only kill statements you have identified as the active lock source
@@ -235,7 +242,8 @@ After every real change:
 NODE_OPTIONS="--max-old-space-size=4096" npx tsc --noEmit
 pnpm build
 curl -w '\nTotal: %{time_total}s\nTTFB: %{time_starttransfer}s\n' -s -o /dev/null https://oulang.ai/api/trpc/categories.list
-gcloud run services logs read oulang-web --project=megacursos --region=us-central1 --limit=50
+curl -sS "$COOLIFY_BASE/api/v1/deployments?application_uuid=$OULANG_COOLIFY_APP_UUID" \
+  -H "Authorization: Bearer $COOLIFY_TOKEN" | jq .
 ```
 
 If the issue was frontend-visible, also verify with browser tooling or visual checks on the real page.
@@ -295,7 +303,7 @@ Before declaring success, confirm all of the following:
 - the fix did not reintroduce lazy loading on core public routes
 - the fix did not add a new sync write in the hot path
 - no abandoned DDL or other long-running maintenance statement is still holding production metadata locks
-- any Cloud Run scaling change actually routed traffic to the intended revision
+- any Coolify application/container change actually routed traffic to the intended deployment and domain
 
 ## What Not To Learn From Bad Incident Logs
 
